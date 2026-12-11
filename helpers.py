@@ -225,6 +225,9 @@ DEFAULT_CURRENCY_NUMBER_FORMAT = '"$"#,##0.00'
 DEFAULT_ZIP_NUMBER_FORMAT = "@"
 LOCAL_TIMEZONE = ZoneInfo("America/New_York")
 
+WORKBOOK_REPLACE_ATTEMPTS = 5
+WORKBOOK_REPLACE_RETRY_SECONDS = 2
+
 
 def resolveAutomationWorkbookPath() -> str:
     """
@@ -486,7 +489,7 @@ def processOrdersFile(
 
         if added_count:
             _extendWorksheetTablesToMaxRow(worksheet, headers)
-            workbook.save(output_file)
+            _saveWorkbookAtomically(workbook, output_file)
             logger.info(f"Added {added_count} new orders to {output_file}")
             logger.info(
                 "Loan numbers added to workbook: %s",
@@ -499,6 +502,41 @@ def processOrdersFile(
     except Exception as e:
         logger.exception(f"Error appending ERP rows: {e}")
         return 0, []
+
+
+def _saveWorkbookAtomically(workbook, output_file: Path) -> None:
+    """Save the workbook to a temp file beside it, then swap it into place.
+
+    openpyxl writes the target file in place, so a reader that opens it mid-save
+    (the GSG ERP import script runs every 5 minutes) sees a truncated workbook.
+    os.replace swaps the finished file in a single step instead. On Windows the
+    swap fails while another process has the workbook open, so retry briefly;
+    if it still fails the original workbook is left untouched and the rows are
+    added on the next cycle.
+    """
+    temp_path = output_file.with_name(f"{output_file.stem}.saving{output_file.suffix}")
+    try:
+        workbook.save(temp_path)
+        for attempt in range(1, WORKBOOK_REPLACE_ATTEMPTS + 1):
+            try:
+                os.replace(temp_path, output_file)
+                return
+            except PermissionError:
+                if attempt == WORKBOOK_REPLACE_ATTEMPTS:
+                    raise
+                logger.warning(
+                    "Workbook %s is in use; retrying save in %ss (attempt %s/%s)",
+                    output_file,
+                    WORKBOOK_REPLACE_RETRY_SECONDS,
+                    attempt,
+                    WORKBOOK_REPLACE_ATTEMPTS,
+                )
+                time.sleep(WORKBOOK_REPLACE_RETRY_SECONDS)
+    finally:
+        try:
+            temp_path.unlink(missing_ok=True)
+        except OSError as e:
+            logger.warning(f"Could not remove temporary workbook {temp_path}: {e}")
 
 
 def _getErpWorksheet(workbook):
