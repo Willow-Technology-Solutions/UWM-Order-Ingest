@@ -259,7 +259,7 @@ def backupAutomationWorkbook(workbook_path) -> Path | None:
     backup_path = (
         archiveDirPath / f"{workbook_path.stem} Backup {timestamp}{workbook_path.suffix}"
     )
-    copy2(workbook_path, backup_path)
+    _retryWhileWorkbookInUse(lambda: copy2(workbook_path, backup_path), workbook_path)
     logger.info(f"Created automation workbook backup at {backup_path}")
     return backup_path
 
@@ -374,6 +374,11 @@ def processOrdersFile(
     Append exported ERP rows to the automation workbook, matching existing cell formatting.
 
     Skips loans already present in GSG Connect for COMPANY_ID.
+
+    The import script fails if the live workbook is open when it runs, so the live
+    file is only touched when a loan is missing from GSG Connect, and it is read
+    from a backup copy rather than opened directly.
+
     Each new row ID is the loan number with COMPANY_ID appended, so the same
     order keeps the same ID if it is written again.
 
@@ -430,8 +435,22 @@ def processOrdersFile(
         len(seen_loan_company_pairs),
     )
 
+    if not any(
+        (_normalizeLoanNumber(row.get("Loan Number")), COMPANY_ID)
+        not in seen_loan_company_pairs
+        for row in rows
+        if _normalizeLoanNumber(row.get("Loan Number")) is not None
+    ):
+        logger.info("No new orders to add")
+        return 0, []
+
+    backup_path: Path | None = None
+    saved = False
     try:
-        workbook = load_workbook(output_file)
+        backup_path = backupAutomationWorkbook(output_file)
+        if backup_path is None:
+            return 0, []
+        workbook = load_workbook(backup_path)
         worksheet = _getErpWorksheet(workbook)
         headers = _readWorksheetHeaders(worksheet)
         if not headers:
@@ -490,6 +509,7 @@ def processOrdersFile(
         if added_count:
             _extendWorksheetTablesToMaxRow(worksheet, headers)
             _saveWorkbookAtomically(workbook, output_file)
+            saved = True
             logger.info(f"Added {added_count} new orders to {output_file}")
             logger.info(
                 "Loan numbers added to workbook: %s",
@@ -502,6 +522,32 @@ def processOrdersFile(
     except Exception as e:
         logger.exception(f"Error appending ERP rows: {e}")
         return 0, []
+    finally:
+        if backup_path is not None and not saved:
+            try:
+                backup_path.unlink(missing_ok=True)
+                logger.info(f"Removed backup file: {backup_path}")
+            except OSError as e:
+                logger.warning(f"Could not remove backup file {backup_path}: {e}")
+
+
+def _retryWhileWorkbookInUse(action, workbook_path: Path) -> None:
+    """Run a file action, retrying briefly while another process has the workbook open."""
+    for attempt in range(1, WORKBOOK_REPLACE_ATTEMPTS + 1):
+        try:
+            action()
+            return
+        except PermissionError:
+            if attempt == WORKBOOK_REPLACE_ATTEMPTS:
+                raise
+            logger.warning(
+                "Workbook %s is in use; retrying in %ss (attempt %s/%s)",
+                workbook_path,
+                WORKBOOK_REPLACE_RETRY_SECONDS,
+                attempt,
+                WORKBOOK_REPLACE_ATTEMPTS,
+            )
+            time.sleep(WORKBOOK_REPLACE_RETRY_SECONDS)
 
 
 def _saveWorkbookAtomically(workbook, output_file: Path) -> None:
@@ -517,21 +563,9 @@ def _saveWorkbookAtomically(workbook, output_file: Path) -> None:
     temp_path = output_file.with_name(f"{output_file.stem}.saving{output_file.suffix}")
     try:
         workbook.save(temp_path)
-        for attempt in range(1, WORKBOOK_REPLACE_ATTEMPTS + 1):
-            try:
-                os.replace(temp_path, output_file)
-                return
-            except PermissionError:
-                if attempt == WORKBOOK_REPLACE_ATTEMPTS:
-                    raise
-                logger.warning(
-                    "Workbook %s is in use; retrying save in %ss (attempt %s/%s)",
-                    output_file,
-                    WORKBOOK_REPLACE_RETRY_SECONDS,
-                    attempt,
-                    WORKBOOK_REPLACE_ATTEMPTS,
-                )
-                time.sleep(WORKBOOK_REPLACE_RETRY_SECONDS)
+        _retryWhileWorkbookInUse(
+            lambda: os.replace(temp_path, output_file), output_file
+        )
     finally:
         try:
             temp_path.unlink(missing_ok=True)

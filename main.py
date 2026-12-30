@@ -15,7 +15,6 @@ import threading
 import time
 
 from helpers import (
-    backupAutomationWorkbook,
     cleanupOldFiles,
     exportOrders,
     getBaseDirectory,
@@ -112,7 +111,6 @@ def run_once(
 
     destinationFilePath = resolveAutomationWorkbookPath()
     logger.info(f"Resolved automation workbook path: {destinationFilePath}")
-    backupDestinationFile = backupAutomationWorkbook(destinationFilePath)
 
     orders = exportOrders(
         view=view,
@@ -133,14 +131,6 @@ def run_once(
         )
     else:
         logger.info("Added 0 new orders to destination workbook")
-
-    if (
-        newOrdersCount == 0
-        and backupDestinationFile
-        and os.path.exists(backupDestinationFile)
-    ):
-        os.remove(backupDestinationFile)
-        logger.info("Removed backup file: %s", backupDestinationFile)
 
     cleanupOldFiles()
     sendSuccessHealthcheck()
