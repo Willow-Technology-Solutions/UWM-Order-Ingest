@@ -8,6 +8,7 @@ Automated tool to ingest vendor assignments from the Dwelling Blocks Vendor API 
 - Pulls in-progress assignments and skips order dates older than the configured lookback.
 - Skips loan numbers already stored for the company in GSG Connect. If nothing is left, the workbook is not opened.
 - Otherwise creates a timestamped backup of `ERP PDF Automation.xlsx` and reads from that copy.
+- Skips rows whose ID is already in the last 100 rows of the workbook.
 - Appends the remaining rows and swaps the finished file into place. The live workbook is never held open, because the GSG import script fails if it is.
 
 ## Requirements

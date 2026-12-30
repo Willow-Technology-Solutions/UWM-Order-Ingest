@@ -228,6 +228,9 @@ LOCAL_TIMEZONE = ZoneInfo("America/New_York")
 WORKBOOK_REPLACE_ATTEMPTS = 5
 WORKBOOK_REPLACE_RETRY_SECONDS = 2
 
+# How many rows at the bottom of the workbook to check before adding a loan again.
+DUPLICATE_CHECK_ROW_COUNT = 100
+
 
 def resolveAutomationWorkbookPath() -> str:
     """
@@ -373,7 +376,9 @@ def processOrdersFile(
     """
     Append exported ERP rows to the automation workbook, matching existing cell formatting.
 
-    Skips loans already present in GSG Connect for COMPANY_ID.
+    Skips loans already present in GSG Connect for COMPANY_ID, and rows whose ID is
+    in the last DUPLICATE_CHECK_ROW_COUNT rows of the workbook (added earlier but
+    not imported into GSG Connect yet).
 
     The import script fails if the live workbook is open when it runs, so the live
     file is only touched when a loan is missing from GSG Connect, and it is read
@@ -467,6 +472,7 @@ def processOrdersFile(
             fallback_row_index=template_row_index,
         )
 
+        recent_row_ids = _readRecentRowIds(worksheet, headers)
         added_loan_numbers: list[Any] = []
         added_count = 0
 
@@ -484,6 +490,14 @@ def processOrdersFile(
 
             if not outgoing.get("ID"):
                 outgoing["ID"] = _buildAutomationRowId(loan_number, COMPANY_ID)
+
+            if _normalizeLoanNumber(outgoing["ID"]) in recent_row_ids:
+                logger.info(
+                    "Loan %s is already in the last %s workbook rows; not adding it again",
+                    loan_number,
+                    DUPLICATE_CHECK_ROW_COUNT,
+                )
+                continue
 
             if not outgoing.get("File Name"):
                 outgoing["File Name"] = _buildFileName(outgoing)
@@ -587,6 +601,19 @@ def _readWorksheetHeaders(worksheet: Worksheet) -> list[str]:
     while headers and headers[-1] == "":
         headers.pop()
     return headers
+
+
+def _readRecentRowIds(worksheet: Worksheet, headers: list[str]) -> set[int]:
+    """Return the IDs in the last DUPLICATE_CHECK_ROW_COUNT rows of the workbook."""
+    if "ID" not in headers:
+        return set()
+    column = headers.index("ID") + 1
+    first_row = max(2, worksheet.max_row - DUPLICATE_CHECK_ROW_COUNT + 1)
+    row_ids = (
+        _normalizeLoanNumber(worksheet.cell(row=row_index, column=column).value)
+        for row_index in range(first_row, worksheet.max_row + 1)
+    )
+    return {row_id for row_id in row_ids if row_id is not None}
 
 
 def _authenticateToAsp(
